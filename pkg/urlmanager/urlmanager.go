@@ -1,6 +1,8 @@
 package urlmanager
 
 import (
+	"encoding/json"
+	"io/ioutil"
 	"net/url"
 	"strings"
 	"sync"
@@ -8,8 +10,8 @@ import (
 
 // URLManager handles URL deduplication and normalization
 type URLManager struct {
-	visited    map[string]bool
-	mu         sync.RWMutex
+	visited      map[string]bool
+	mu           sync.RWMutex
 	sourceDomain string
 }
 
@@ -76,6 +78,46 @@ func (um *URLManager) GetAllVisitedURLs() []string {
 		urls = append(urls, u)
 	}
 	return urls
+}
+
+// SaveToFile persists the normalized visited URLs to a JSON file.
+func (um *URLManager) SaveToFile(path string) error {
+	um.mu.RLock()
+	defer um.mu.RUnlock()
+
+	urls := make([]string, 0, len(um.visited))
+	for u := range um.visited {
+		urls = append(urls, u)
+	}
+
+	data, err := json.MarshalIndent(urls, "", "  ")
+	if err != nil {
+		return err
+	}
+	return ioutil.WriteFile(path, data, 0644)
+}
+
+// LoadFromFile loads visited URLs from a JSON file into the manager.
+func (um *URLManager) LoadFromFile(path string) error {
+	data, err := ioutil.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var urls []string
+	if err := json.Unmarshal(data, &urls); err != nil {
+		return err
+	}
+
+	um.mu.Lock()
+	defer um.mu.Unlock()
+	for _, u := range urls {
+		normalized := um.normalizeURL(u)
+		if normalized == "" {
+			continue
+		}
+		um.visited[normalized] = true
+	}
+	return nil
 }
 
 // normalizeURL normalizes a URL for deduplication

@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/user/go-colly-scraper/internal/logger"
 	"github.com/user/go-colly-scraper/internal/models"
 	"github.com/user/go-colly-scraper/internal/scraper"
 	"github.com/user/go-colly-scraper/internal/storage"
@@ -15,13 +18,13 @@ import (
 func main() {
 	// Define command-line flags
 	targetURL := flag.String("url", "", "Target URL to scrape (required)")
-	maxRequestsPerSecond := flag.Int("rate", 5, "Maximum requests per second (default: 5)")
+	maxRequestsPerSecond := flag.Int("rate", 500, "Maximum requests per second (default: 500)")
 	timeout := flag.Duration("timeout", 10*time.Second, "Request timeout (default: 10s)")
 	outputFile := flag.String("output", "crawl_results.json", "Output file for crawl results (default: crawl_results.json)")
 	analysisFile := flag.String("analysis", "crawl_analysis.json", "Output file for analysis (default: crawl_analysis.json)")
+	logFile := flag.String("log", "crawl.log", "Log file for detailed crawling logs (default: crawl.log)")
 	respectRobots := flag.Bool("respect-robots", true, "Respect robots.txt (default: true)")
-	followRedirects := flag.Bool("follow-redirects", true, "Follow HTTP redirects (default: true)")
-	verbose := flag.Bool("verbose", false, "Enable verbose logging")
+	// verbose := flag.Bool("verbose", false, "Enable verbose console output (default: false)")
 	maxBodySize := flag.Int("max-body", 10485760, "Max body size in bytes (default: 10MB)")
 
 	flag.Parse()
@@ -33,51 +36,100 @@ func main() {
 		flag.PrintDefaults()
 		fmt.Println()
 		fmt.Println("Example:")
-		fmt.Println("  go-colly-scraper -url https://example.com -rate 5 -output results.json -analysis analysis.json")
+		fmt.Println("  go-colly-scraper -url https://example.com -rate 5 -output results.json -analysis analysis.json -log crawl.log")
 		os.Exit(1)
 	}
 
-	// Setup logging
-	if !*verbose {
-		log.SetOutput(os.Stderr)
-		log.SetFlags(log.Ltime)
+	// Create output directory if it doesn't exist
+	outputDir := filepath.Dir(*outputFile)
+	if outputDir != "" && outputDir != "." {
+		os.MkdirAll(outputDir, 0755)
 	}
 
-	log.Println("=== Go Colly Web Scraper ===")
-	log.Printf("Target URL: %s\n", *targetURL)
-	log.Printf("Max Requests/Second: %d\n", *maxRequestsPerSecond)
-	log.Printf("Timeout: %v\n", *timeout)
-	log.Printf("Output File: %s\n", *outputFile)
-	log.Printf("Analysis File: %s\n", *analysisFile)
-	log.Println()
+	// Initialize logger for file output
+	appLogger, err := logger.NewLogger(*logFile)
+	if err != nil {
+		log.Fatalf("Failed to create logger: %v\n", err)
+	}
+	defer appLogger.Close()
+
+	// Print header
+	headerMsg := "=== Go Colly Web Scraper ==="
+	fmt.Println(headerMsg)
+	appLogger.Info(headerMsg)
+
+	// Print configuration
+	fmt.Printf("\nConfiguration:\n")
+	fmt.Printf("  Target URL: %s\n", *targetURL)
+	fmt.Printf("  Max Requests/Second: %d\n", *maxRequestsPerSecond)
+	fmt.Printf("  Timeout: %v\n", *timeout)
+	fmt.Printf("  Output File: %s\n", *outputFile)
+	fmt.Printf("  Analysis File: %s\n", *analysisFile)
+	fmt.Printf("  Log File: %s\n", *logFile)
+	fmt.Printf("  Respect robots.txt: %v\n", *respectRobots)
+	fmt.Println()
+
+	appLogger.Info(fmt.Sprintf("Target URL: %s", *targetURL))
+	appLogger.Info(fmt.Sprintf("Max Requests/Second: %d", *maxRequestsPerSecond))
+	appLogger.Info(fmt.Sprintf("Timeout: %v", *timeout))
 
 	// Create scraper configuration
 	config := &models.CrawlConfig{
 		TargetURL:            *targetURL,
 		MaxRequestsPerSecond: *maxRequestsPerSecond,
 		Timeout:              *timeout,
-		UserAgent:            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+		UserAgent:            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
 		RespectRobotsTxt:     *respectRobots,
-		FollowRedirects:      *followRedirects,
+		FollowRedirects:      true,
 		MaxBodySize:          *maxBodySize,
 		OutputFile:           *outputFile,
 		AnalysisFile:         *analysisFile,
 	}
 
-	// Create scraper instance
-	scr, err := scraper.NewScraper(config)
+	// Create scraper instance with logger
+	scr, err := scraper.NewScraperWithLogger(config, appLogger)
 	if err != nil {
-		log.Fatalf("Failed to create scraper: %v\n", err)
+		errMsg := fmt.Sprintf("Failed to create scraper: %v", err)
+		log.Println(errMsg)
+		appLogger.Error(errMsg)
+		os.Exit(1)
+	}
+
+	// Load visited URLs state (optional)
+	visitedFile := strings.TrimSuffix(*outputFile, filepath.Ext(*outputFile)) + "_visited.json"
+	if um := scr.GetURLManager(); um != nil {
+		if err := um.LoadFromFile(visitedFile); err != nil {
+			if !os.IsNotExist(err) {
+				appLogger.Error(fmt.Sprintf("Failed to load visited URLs: %v", err))
+			}
+		} else {
+			appLogger.Info("Loaded visited URLs from " + visitedFile)
+		}
+
+		// Ensure we save visited state at exit
+		defer func() {
+			if err := um.SaveToFile(visitedFile); err != nil {
+				appLogger.Error(fmt.Sprintf("Failed to save visited URLs: %v", err))
+			} else {
+				appLogger.Info("Saved visited URLs to " + visitedFile)
+			}
+		}()
 	}
 
 	// Setup callbacks
 	scraper.SetupCallbacks(scr)
 
 	// Start crawling
+	fmt.Println("Starting crawl... (detailed logs are being written to " + *logFile + ")")
+	fmt.Println()
+
 	startTime := time.Now()
 	err = scr.Start()
 	if err != nil {
-		log.Fatalf("Crawling failed: %v\n", err)
+		errMsg := fmt.Sprintf("Crawling failed: %v", err)
+		log.Println(errMsg)
+		appLogger.Error(errMsg)
+		os.Exit(1)
 	}
 
 	crawlDuration := time.Since(startTime)
@@ -85,7 +137,7 @@ func main() {
 	// Get results
 	result := scr.GetCrawlResult()
 
-	// Print summary
+	// Print summary to console
 	fmt.Println()
 	fmt.Println("=== Crawl Summary ===")
 	fmt.Printf("Total Requests Made: %d\n", result.TotalURLs)
@@ -93,28 +145,40 @@ func main() {
 	fmt.Printf("Errors Encountered: %d\n", result.ErrorCount)
 	fmt.Printf("Skipped: %d\n", result.SkippedCount)
 	fmt.Printf("Duration: %v\n", crawlDuration)
-	fmt.Printf("Requests/Second: %.2f\n", float64(result.UniqueURLs)/crawlDuration.Seconds())
+	if crawlDuration.Seconds() > 0 {
+		fmt.Printf("Requests/Second: %.2f\n", float64(result.UniqueURLs)/crawlDuration.Seconds())
+	}
 	fmt.Println()
 
-	// Save crawl results
+	// Save crawl results to JSON
+	fmt.Println("Saving results...")
 	st := storage.NewStorage(*outputFile, *analysisFile)
 
 	err = st.SaveCrawlResult(result)
 	if err != nil {
-		log.Fatalf("Failed to save crawl results: %v\n", err)
+		errMsg := fmt.Sprintf("Failed to save crawl results: %v", err)
+		log.Println(errMsg)
+		appLogger.Error(errMsg)
+		os.Exit(1)
 	}
 
 	// Generate and save analysis
 	analysis := storage.GenerateAnalysis(result)
 	err = st.SaveAnalysis(analysis)
 	if err != nil {
-		log.Fatalf("Failed to save analysis: %v\n", err)
+		errMsg := fmt.Sprintf("Failed to save analysis: %v", err)
+		log.Println(errMsg)
+		appLogger.Error(errMsg)
+		os.Exit(1)
 	}
 
 	// Save simple URL list
 	err = st.SaveSimpleURLList(result)
 	if err != nil {
-		log.Fatalf("Failed to save URL list: %v\n", err)
+		errMsg := fmt.Sprintf("Failed to save URL list: %v", err)
+		log.Println(errMsg)
+		appLogger.Error(errMsg)
+		os.Exit(1)
 	}
 
 	// Print analysis summary
@@ -127,7 +191,7 @@ func main() {
 		fmt.Printf("  %s: %d\n", urlType, count)
 	}
 	fmt.Println()
-	fmt.Println("Status Codes:")
+	fmt.Println("HTTP Status Codes:")
 	for status, count := range analysis.StatusCodeStats {
 		fmt.Printf("  %s: %d\n", status, count)
 	}
@@ -141,4 +205,7 @@ func main() {
 	fmt.Println("✓ Scraping completed successfully!")
 	fmt.Printf("Results saved to: %s\n", *outputFile)
 	fmt.Printf("Analysis saved to: %s\n", *analysisFile)
+	fmt.Printf("Detailed logs saved to: %s\n", *logFile)
+	fmt.Println()
+	fmt.Println("You can now analyze the collected URLs in the JSON files!")
 }

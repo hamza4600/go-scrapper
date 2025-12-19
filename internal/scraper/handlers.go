@@ -21,7 +21,7 @@ func SetupCallbacks(scraper *Scraper) {
 		msg := fmt.Sprintf("[REQUEST] %s", r.URL)
 		log.Println(msg)
 		if logger != nil {
-			logger.Request(r.URL)
+			logger.Request(r.URL.String())
 		}
 
 		r.Headers.Set("Accept-Language", "en-US,en;q=0.9")

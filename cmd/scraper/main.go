@@ -24,7 +24,6 @@ func main() {
 	analysisFile := flag.String("analysis", "crawl_analysis.json", "Output file for analysis (default: crawl_analysis.json)")
 	logFile := flag.String("log", "crawl.log", "Log file for detailed crawling logs (default: crawl.log)")
 	respectRobots := flag.Bool("respect-robots", true, "Respect robots.txt (default: true)")
-	// verbose := flag.Bool("verbose", false, "Enable verbose console output (default: false)")
 	maxBodySize := flag.Int("max-body", 10485760, "Max body size in bytes (default: 10MB)")
 
 	flag.Parse()
@@ -202,7 +201,7 @@ func main() {
 	}
 	fmt.Println()
 
-	fmt.Println("✓ Scraping completed successfully!")
+	fmt.Println("Scraping completed successfully!")
 	fmt.Printf("Results saved to: %s\n", *outputFile)
 	fmt.Printf("Analysis saved to: %s\n", *analysisFile)
 	fmt.Printf("Detailed logs saved to: %s\n", *logFile)

@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/user/go-colly-scraper/internal/logger"
@@ -20,9 +19,9 @@ func main() {
 	targetURL := flag.String("url", "", "Target URL to scrape (required)")
 	maxRequestsPerSecond := flag.Int("rate", 500, "Maximum requests per second (default: 500)")
 	timeout := flag.Duration("timeout", 10*time.Second, "Request timeout (default: 10s)")
-	outputFile := flag.String("output", "crawl_results.json", "Output file for crawl results (default: crawl_results.json)")
-	analysisFile := flag.String("analysis", "crawl_analysis.json", "Output file for analysis (default: crawl_analysis.json)")
-	logFile := flag.String("log", "crawl.log", "Log file for detailed crawling logs (default: crawl.log)")
+	outputFile := flag.String("output", "output/crawl_result.json", "Output file for crawl results (default: output/crawl_result.json)")
+	analysisFile := flag.String("analysis", "output/crawl_analysis.json", "Output file for analysis (default: output/crawl_analysis.json)")
+	logFile := flag.String("log", "output/crawl.log", "Log file for detailed crawling logs (default: output/crawl.log)")
 	respectRobots := flag.Bool("respect-robots", true, "Respect robots.txt (default: true)")
 	maxBodySize := flag.Int("max-body", 10485760, "Max body size in bytes (default: 10MB)")
 
@@ -35,15 +34,31 @@ func main() {
 		flag.PrintDefaults()
 		fmt.Println()
 		fmt.Println("Example:")
-		fmt.Println("  go-colly-scraper -url https://example.com -rate 5 -output results.json -analysis analysis.json -log crawl.log")
+		fmt.Println("  go-colly-scraper -url https://example.com -rate 5 -output output/crawl_result.json -analysis output/crawl_analysis.json -log output/crawl.log")
 		os.Exit(1)
 	}
 
 	// Create output directory if it doesn't exist
 	outputDir := filepath.Dir(*outputFile)
-	if outputDir != "" && outputDir != "." {
-		os.MkdirAll(outputDir, 0755)
+	if outputDir == "" || outputDir == "." {
+		outputDir = "output"
+		// Preserve the filename if user specified one, otherwise use default
+		filename := filepath.Base(*outputFile)
+		if filename == *outputFile || filename == "." {
+			// User didn't specify a filename, use default
+			*outputFile = filepath.Join(outputDir, "crawl_result.json")
+		} else {
+			// User specified a filename, preserve it but put in output dir
+			*outputFile = filepath.Join(outputDir, filename)
+		}
+		if *analysisFile == "output/crawl_analysis.json" {
+			*analysisFile = filepath.Join(outputDir, "crawl_analysis.json")
+		}
+		if *logFile == "output/crawl.log" {
+			*logFile = filepath.Join(outputDir, "crawl.log")
+		}
 	}
+	os.MkdirAll(outputDir, 0755)
 
 	// Initialize logger for file output
 	appLogger, err := logger.NewLogger(*logFile)
@@ -94,8 +109,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Load visited URLs state (optional)
-	visitedFile := strings.TrimSuffix(*outputFile, filepath.Ext(*outputFile)) + "_visited.json"
+	// Load visited URLs state (optional) - store in output directory
+	visitedFile := filepath.Join(outputDir, "crawl_result_visited.json")
 	if um := scr.GetURLManager(); um != nil {
 		if err := um.LoadFromFile(visitedFile); err != nil {
 			if !os.IsNotExist(err) {
@@ -153,9 +168,19 @@ func main() {
 	fmt.Println("Saving results...")
 	st := storage.NewStorage(*outputFile, *analysisFile)
 
+	// Save internal crawl result in new format
 	err = st.SaveCrawlResult(result)
 	if err != nil {
 		errMsg := fmt.Sprintf("Failed to save crawl results: %v", err)
+		log.Println(errMsg)
+		appLogger.Error(errMsg)
+		os.Exit(1)
+	}
+
+	// Save external links
+	err = st.SaveExternalLinks(result)
+	if err != nil {
+		errMsg := fmt.Sprintf("Failed to save external links: %v", err)
 		log.Println(errMsg)
 		appLogger.Error(errMsg)
 		os.Exit(1)
@@ -202,7 +227,8 @@ func main() {
 	fmt.Println()
 
 	fmt.Println("Scraping completed successfully!")
-	fmt.Printf("Results saved to: %s\n", *outputFile)
+	fmt.Printf("Internal crawl results saved to: %s\n", *outputFile)
+	fmt.Printf("External links saved to: %s\n", filepath.Join(outputDir, "external_links.json"))
 	fmt.Printf("Analysis saved to: %s\n", *analysisFile)
 	fmt.Printf("Detailed logs saved to: %s\n", *logFile)
 	fmt.Println()

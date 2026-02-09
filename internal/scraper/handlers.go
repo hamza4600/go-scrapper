@@ -73,6 +73,11 @@ func SetupCallbacks(scraper *Scraper) {
 		// Check if it's internal URL
 		isInternal := urlManager.IsInternalURL(absoluteURL)
 
+		// Increment internal links count for the current page if this is an internal link
+		if isInternal {
+			scraper.IncrementInternalLinksCount(e.Request.URL.String())
+		}
+
 		// Attempt to add URL to collection
 		if scraper.AddURL(models.URLData{
 			URL:          absoluteURL,
@@ -118,10 +123,17 @@ func SetupCallbacks(scraper *Scraper) {
 			logger.URLVisited(r.Request.URL.String(), r.StatusCode)
 		}
 
-		// Update status code for the visited URL
+		// Update status code and content type for the visited URL
+		contentType := r.Headers.Get("Content-Type")
+		// Normalize content type (remove charset if present)
+		if idx := strings.Index(contentType, ";"); idx != -1 {
+			contentType = strings.TrimSpace(contentType[:idx])
+		}
+
 		for i, urlData := range scraper.GetCrawlResult().URLs {
 			if urlData.URL == r.Request.URL.String() {
 				scraper.GetCrawlResult().URLs[i].StatusCode = r.StatusCode
+				scraper.GetCrawlResult().URLs[i].ContentType = contentType
 				break
 			}
 		}
@@ -132,6 +144,18 @@ func SetupCallbacks(scraper *Scraper) {
 		msg := fmt.Sprintf("[SCRAPED] %s", r.Request.URL)
 		if logger != nil {
 			logger.Debug(msg)
+		}
+
+		// Set internal links count for this page
+		pageURL := r.Request.URL.String()
+		internalLinksCount := scraper.GetInternalLinksCount(pageURL)
+
+		// Update internal links count for the visited URL
+		for i, urlData := range scraper.GetCrawlResult().URLs {
+			if urlData.URL == pageURL {
+				scraper.GetCrawlResult().URLs[i].InternalLinksCount = internalLinksCount
+				break
+			}
 		}
 	})
 }

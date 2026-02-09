@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/user/go-colly-scraper/internal/models"
 )
@@ -26,13 +27,16 @@ func NewStorage(outputPath, analysisPath string) *Storage {
 	}
 }
 
-// SaveCrawlResult saves the crawl results to a JSON file
+// SaveCrawlResult saves the internal crawl results in the new format to a JSON file
 func (s *Storage) SaveCrawlResult(result *models.CrawlResult) error {
 	if s.outputPath == "" {
-		s.outputPath = "crawl_results.json"
+		s.outputPath = "crawl_result.json"
 	}
 
-	data, err := json.MarshalIndent(result, "", "  ")
+	// Build internal crawl output
+	internalOutput := s.buildInternalCrawlOutput(result)
+
+	data, err := json.MarshalIndent(internalOutput, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal crawl result: %v", err)
 	}
@@ -43,6 +47,103 @@ func (s *Storage) SaveCrawlResult(result *models.CrawlResult) error {
 	}
 
 	log.Printf("Crawl results saved to %s\n", s.outputPath)
+	return nil
+}
+
+// buildInternalCrawlOutput builds the internal crawl output structure
+func (s *Storage) buildInternalCrawlOutput(result *models.CrawlResult) *models.InternalCrawlOutput {
+	targetDomainLower := strings.ToLower(result.TargetDomain)
+	pages := make([]models.PageInfo, 0)
+
+	for _, urlData := range result.URLs {
+		// Only include URLs that belong to the target domain
+		if !isInternalURL(urlData.URL, targetDomainLower) {
+			continue
+		}
+
+		// Extract path from URL
+		u, err := url.Parse(urlData.URL)
+		if err != nil {
+			continue
+		}
+		path := u.Path
+		if path == "" {
+			path = "/"
+		}
+
+		pages = append(pages, models.PageInfo{
+			URL:                urlData.URL,
+			Path:               path,
+			Depth:              urlData.Depth,
+			StatusCode:         urlData.StatusCode,
+			ContentType:        urlData.ContentType,
+			InternalLinksCount: urlData.InternalLinksCount,
+		})
+	}
+
+	// Format timestamps as RFC3339
+	startedAt := result.StartTime.Format(time.RFC3339)
+	finishedAt := result.EndTime.Format(time.RFC3339)
+	if result.EndTime.IsZero() {
+		finishedAt = time.Now().Format(time.RFC3339)
+	}
+
+	return &models.InternalCrawlOutput{
+		Domain:     result.TargetDomain,
+		StartedAt:  startedAt,
+		FinishedAt: finishedAt,
+		TotalPages: len(pages),
+		Pages:      pages,
+	}
+}
+
+// SaveExternalLinks saves external links to a JSON file
+func (s *Storage) SaveExternalLinks(result *models.CrawlResult) error {
+	// Determine external links file path
+	outputDir := filepath.Dir(s.outputPath)
+	if outputDir == "" || outputDir == "." {
+		outputDir = "output"
+	}
+	externalLinksPath := filepath.Join(outputDir, "external_links.json")
+
+	targetDomainLower := strings.ToLower(result.TargetDomain)
+	externalLinks := make([]models.ExternalLinkEntry, 0)
+
+	for _, urlData := range result.URLs {
+		// Only include URLs that do NOT belong to the target domain
+		if isInternalURL(urlData.URL, targetDomainLower) {
+			continue
+		}
+
+		// Extract target domain from URL
+		u, err := url.Parse(urlData.URL)
+		if err != nil {
+			continue
+		}
+		targetDomain := u.Host
+
+		externalLinks = append(externalLinks, models.ExternalLinkEntry{
+			ExternalURL:  urlData.URL,
+			TargetDomain: targetDomain,
+			SourcePage:   urlData.Source,
+		})
+	}
+
+	output := models.ExternalLinksOutput{
+		ExternalLinks: externalLinks,
+	}
+
+	data, err := json.MarshalIndent(output, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal external links: %v", err)
+	}
+
+	err = ioutil.WriteFile(externalLinksPath, data, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to write external links file: %v", err)
+	}
+
+	log.Printf("External links saved to %s\n", externalLinksPath)
 	return nil
 }
 
@@ -230,7 +331,11 @@ func LoadAnalysis(filePath string) (*models.URLAnalysis, error) {
 
 // SaveSimpleURLList saves a simple list of URLs (one per line) for easy analysis
 func (s *Storage) SaveSimpleURLList(result *models.CrawlResult) error {
-	outputPath := strings.TrimSuffix(s.outputPath, filepath.Ext(s.outputPath)) + "_urls.txt"
+	outputDir := filepath.Dir(s.outputPath)
+	if outputDir == "" || outputDir == "." {
+		outputDir = "output"
+	}
+	outputPath := filepath.Join(outputDir, "crawl_result_urls.txt")
 
 	var content strings.Builder
 	for _, urlData := range result.URLs {

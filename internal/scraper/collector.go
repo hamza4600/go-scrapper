@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/gocolly/colly/v2"
@@ -14,14 +15,18 @@ import (
 
 // Scraper manages the web scraping process
 type Scraper struct {
-	collector    *colly.Collector
-	urlManager   *urlmanager.URLManager
-	config       *models.CrawlConfig
-	crawlResult  *models.CrawlResult
-	logger       *logger.Logger
-	errorCount   int
-	skippedCount int
-	startTime    time.Time
+	collector          *colly.Collector
+	urlManager         *urlmanager.URLManager
+	config             *models.CrawlConfig
+	crawlResult        *models.CrawlResult
+	logger             *logger.Logger
+	errorCount         int
+	skippedCount       int
+	startTime          time.Time
+	depthByURL         map[string]int
+	depthMu            sync.RWMutex
+	internalLinksCount map[string]int
+	linksCountMu       sync.RWMutex
 }
 
 // NewScraperWithLogger creates a new scraper instance with logger
@@ -80,13 +85,15 @@ func NewScraperWithLogger(config *models.CrawlConfig, log *logger.Logger) (*Scra
 	collector.DetectCharset = true
 
 	scraper := &Scraper{
-		collector:    collector,
-		urlManager:   urlmanager.NewURLManager(config.TargetURL),
-		config:       config,
-		logger:       log,
-		errorCount:   0,
-		skippedCount: 0,
-		startTime:    time.Now(),
+		collector:          collector,
+		urlManager:         urlmanager.NewURLManager(config.TargetURL),
+		config:             config,
+		logger:             log,
+		errorCount:         0,
+		skippedCount:       0,
+		startTime:          time.Now(),
+		depthByURL:         make(map[string]int),
+		internalLinksCount: make(map[string]int),
 		crawlResult: &models.CrawlResult{
 			TargetDomain: domain,
 			StartURL:     config.TargetURL,
@@ -159,13 +166,15 @@ func NewScraper(config *models.CrawlConfig) (*Scraper, error) {
 	collector.DetectCharset = true
 
 	scraper := &Scraper{
-		collector:    collector,
-		urlManager:   urlmanager.NewURLManager(config.TargetURL),
-		config:       config,
-		logger:       nil,
-		errorCount:   0,
-		skippedCount: 0,
-		startTime:    time.Now(),
+		collector:          collector,
+		urlManager:         urlmanager.NewURLManager(config.TargetURL),
+		config:             config,
+		logger:             nil,
+		errorCount:         0,
+		skippedCount:       0,
+		startTime:          time.Now(),
+		depthByURL:         make(map[string]int),
+		internalLinksCount: make(map[string]int),
 		crawlResult: &models.CrawlResult{
 			TargetDomain: domain,
 			StartURL:     config.TargetURL,
@@ -210,6 +219,25 @@ func (s *Scraper) IncrementSkippedCount() {
 // AddURL adds a URL to the crawl result if not already visited
 func (s *Scraper) AddURL(urlData models.URLData) bool {
 	if s.urlManager.AddURL(urlData.URL) {
+		// Compute depth: if source is empty or same as URL, depth is 0
+		// Otherwise, depth is source depth + 1
+		depth := 0
+		if urlData.Source != "" && urlData.Source != urlData.URL {
+			s.depthMu.RLock()
+			sourceDepth, exists := s.depthByURL[urlData.Source]
+			s.depthMu.RUnlock()
+			if exists {
+				depth = sourceDepth + 1
+			}
+		}
+
+		urlData.Depth = depth
+
+		// Store depth for this URL
+		s.depthMu.Lock()
+		s.depthByURL[urlData.URL] = depth
+		s.depthMu.Unlock()
+
 		s.crawlResult.URLs = append(s.crawlResult.URLs, urlData)
 		s.crawlResult.TotalURLs++
 		if s.logger != nil {
@@ -230,6 +258,20 @@ func (s *Scraper) GetSkippedCount() int {
 	return s.skippedCount
 }
 
+// IncrementInternalLinksCount increments the internal links count for a page
+func (s *Scraper) IncrementInternalLinksCount(pageURL string) {
+	s.linksCountMu.Lock()
+	defer s.linksCountMu.Unlock()
+	s.internalLinksCount[pageURL]++
+}
+
+// GetInternalLinksCount returns the internal links count for a page
+func (s *Scraper) GetInternalLinksCount(pageURL string) int {
+	s.linksCountMu.RLock()
+	defer s.linksCountMu.RUnlock()
+	return s.internalLinksCount[pageURL]
+}
+
 // Start begins the crawling process
 func (s *Scraper) Start() error {
 	msg := fmt.Sprintf("Starting crawl of %s in async mode...", s.config.TargetURL)
@@ -237,6 +279,19 @@ func (s *Scraper) Start() error {
 	if s.logger != nil {
 		s.logger.Info(msg)
 	}
+
+	// Add the start URL to the result with depth 0
+	s.AddURL(models.URLData{
+		URL:          s.config.TargetURL,
+		Source:       s.config.TargetURL,
+		DiscoveredAt: time.Now(),
+		Depth:        0,
+	})
+
+	// Store depth 0 for start URL
+	s.depthMu.Lock()
+	s.depthByURL[s.config.TargetURL] = 0
+	s.depthMu.Unlock()
 
 	// Visit the target URL
 	if err := s.collector.Visit(s.config.TargetURL); err != nil {
